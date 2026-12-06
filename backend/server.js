@@ -5,7 +5,7 @@ const SpotifyWebApi = require('spotify-web-api-node');
 const axios = require('axios');
 const Genius = require('genius-lyrics');
 const crypto = require('crypto');
-const { downloadAudio, transcribeAudioFile, isTranscriptionConfigured } = require('./transcriber');
+const { downloadAudio, detectLanguage, transcribeAudioFile, isTranscriptionConfigured } = require('./transcriber');
 const cache = require('./cache');
 const { findLrclibLyrics } = require('./lrclib');
 
@@ -73,14 +73,17 @@ async function runBackgroundAiJob(trackId, trackName, artistName, durationSecond
   console.log(`[Job ${trackId}] Started background AI Transcription for ${trackName}...`);
 
   try {
-    const searchQuery = `${trackName} ${artistName}`;
-    const audioPromise = downloadAudio(searchQuery, durationSeconds);
-    audioPromise.catch(() => {}); // The error is handled below; this avoids an unhandled rejection while Genius is awaited
+    // Audio download, language detection and Genius run in parallel; Whisper starts once all are ready.
+    const audioPromise = downloadAudio({ trackName, artistName, durationSeconds });
+    audioPromise.catch(() => {}); // The error is handled below; this avoids an unhandled rejection while the others are awaited
+    const languagePromise = detectLanguage(trackName, artistName); // Never rejects
 
     const geniusLyrics = await geniusLyricsPromise;
+    const language = await languagePromise;
     const audioPath = await audioPromise;
+    console.log(`[Job ${trackId}] Language: ${language || 'auto'}`);
 
-    const generatedLrc = await transcribeAudioFile(audioPath, searchQuery, geniusLyrics);
+    const generatedLrc = await transcribeAudioFile(audioPath, { language, promptText: geniusLyrics });
     if (generatedLrc) {
       aiJobs.set(trackId, { status: 'completed', lyrics: generatedLrc });
       await cache.set(lyricsCacheKey(trackId), generatedLrc, AI_LYRICS_CACHE_TTL_S);

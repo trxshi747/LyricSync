@@ -41,7 +41,7 @@
 
 **Lyrics** turns your Spotify listening experience into an interactive, real-time karaoke screen. Connecting directly to your Spotify account via OAuth 2.0, it automatically tracks whatever song is currently playing on any of your devices, synchronizes lyrics with millisecond precision, and smoothly scrolls through the song in a frosted glass (glassmorphism) interface.
 
-When timed lyrics are missing from standard databases, **Lyrics activates its autonomous AI fallback pipeline**: it pulls the audio from YouTube via `yt-dlp`, runs language detection with **LLaMA 3.3 (70B)**, transcribes timestamps and words using **OpenAI Whisper Large v3** on Groq Cloud, cleans vocal hallucinations, and formats an LRC file on the fly.
+When timed lyrics are missing from standard databases, **Lyrics activates its autonomous AI fallback pipeline**: it pulls the audio from YouTube via `yt-dlp`, picks the right video by title, artist and duration, detects the sung language with **GPT-OSS 120B**, transcribes timestamps and words using **OpenAI Whisper Large v3** on Groq Cloud, cleans vocal hallucinations, and formats an LRC file on the fly.
 
 ---
 
@@ -56,8 +56,8 @@ When timed lyrics are missing from standard databases, **Lyrics activates its au
   1. **Tier 1 — LRCLIB API**: Instantly queries synchronized community LRC timestamps for thousands of songs.
   2. **Tier 2 — Genius API**: If timed lyrics aren't found, queries Genius for original lyrics text.
   3. **Tier 3 — Autonomous AI Audio Transcription & Sync**:
-     - Matches track duration against YouTube/SoundCloud audio using `yt-dlp`.
-     - Detects the track's original language using **LLaMA 3.3 70B** to prevent foreign translation drift.
+     - Lists YouTube/SoundCloud candidates with `yt-dlp` and keeps only the one whose title, artist and duration match (covers, live, remixes and unrelated videos are rejected).
+     - Detects the track's sung language using **GPT-OSS 120B** and pins Whisper to it; low-confidence and wrong-script segments are dropped.
      - Feeds Genius text as guidance prompts into **Whisper Large v3** (Groq) for precision alignment.
      - Filters Whisper AI hallucinations during silent/instrumental sections and marks `[INSTRUMENTAL]` breaks.
 
@@ -101,7 +101,7 @@ flowchart TD
         
         subgraph Autonomous AI Transcription
             AIQueue -->|Download Audio| YTDLP[yt-dlp + Audio Matcher]
-            AIQueue -->|Detect Language| GroqLLaMA[Groq LLaMA 3.3 70B]
+            AIQueue -->|Detect Language| GroqLLaMA[Groq GPT-OSS 120B]
             YTDLP --> AudioFile[.tmp/audio.webm]
             AudioFile & GroqLLaMA & Genius --> GroqWhisper[Groq Whisper Large v3]
             GroqWhisper --> Filter[Hallucination Cleaner & LRC Formatter]
@@ -111,7 +111,7 @@ flowchart TD
 
     subgraph Translation Engine
         Frontend -.->|Request Translation| Backend
-        Backend --> GroqTranslate[Groq LLaMA 3.3 Line-by-Line Translation]
+        Backend --> GroqTranslate[Groq GPT-OSS 120B Context-Aware Translation]
         GroqTranslate --> Frontend
     end
 ```
@@ -124,7 +124,7 @@ flowchart TD
 |---|---|
 | **Frontend** | React 19, Vite 8, Framer Motion, Lucide Icons, Modern Vanilla CSS (Glassmorphism), Vercel Analytics |
 | **Backend** | Node.js (v18+), Express 5, `spotify-web-api-node`, `genius-lyrics`, `axios`, `youtube-dl-exec`, `form-data` |
-| **AI / ML** | Groq Cloud API (`whisper-large-v3`, `llama-3.3-70b-versatile`) |
+| **AI / ML** | Groq Cloud API (`whisper-large-v3`, `openai/gpt-oss-120b`) |
 | **Media & Audio** | `yt-dlp`, FFmpeg, Deno |
 | **Containerization** | Docker (`node:18-bookworm-slim`), Docker Compose |
 
@@ -279,7 +279,7 @@ Lyrics/
 │   ├── Dockerfile           # Production container configuration with FFmpeg & yt-dlp
 │   ├── package.json         # Node.js backend dependencies
 │   ├── server.js            # Express server, Spotify OAuth, and lyrics routing
-│   ├── transcriber.js       # Audio downloader, LLaMA language detection & Whisper transcription
+│   ├── transcriber.js       # Audio downloader, language detection & Whisper transcription (audioMatch.js picks the right video)
 │   └── test_transcriber.js  # Testing utility for transcription engine
 │
 └── frontend/
@@ -315,7 +315,7 @@ Yes. Spotify's API restricts playback state access (`user-read-playback-state` /
 <details>
 <summary><b>3. How accurate is the AI transcription fallback?</b></summary>
 <br>
-Extremely accurate. The pipeline matches video duration within strict bounds (-15s to +45s) of the Spotify track, detects the original language with LLaMA 3.3 to prevent Whisper from translating foreign words prematurely, and uses the text from Genius as vocabulary guidance for Whisper Large v3.
+Extremely accurate. The pipeline only accepts a video whose title, artist and duration (-10s to +35s) match the Spotify track, detects the original language with GPT-OSS 120B to prevent Whisper from translating foreign words prematurely, and uses the text from Genius as vocabulary guidance for Whisper Large v3.
 </details>
 
 <details>

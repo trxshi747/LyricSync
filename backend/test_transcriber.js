@@ -4,6 +4,6 @@ dotenv.config({ path: '../.env' });
 
 (async () => {
   console.log("Testing transcription...");
-  const result = await getTranscribedLyrics('༒Lustrous Dungeon Legion༒ △Sco△ audio');
+  const result = await getTranscribedLyrics('The Spaces In Between', 'Three or Die', 192);
   console.log("Result:", result);
 })();

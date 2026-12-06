@@ -164,6 +164,20 @@ ${promptText.substring(0, 500)}`;
   }
 }
 
+// YouTube changes its protections every few weeks: an outdated yt-dlp finds the video but gets 403 / "format not
+// available" on the download. Docker caches the build layer that installs it, so the deployed version silently
+// goes stale. Updating it in the background at every start keeps downloads working without a rebuild.
+async function updateYtDlp() {
+  if (process.platform === 'win32') return; // Local Windows binary is updated manually (yt-dlp -U)
+  try {
+    await execFilePromise('pip3', ['install', '--break-system-packages', '-q', '-U', 'yt-dlp'], { timeout: 120000 });
+    const { stdout } = await execFilePromise('yt-dlp', ['--version']);
+    console.log(`yt-dlp version: ${stdout.trim()}`);
+  } catch (e) {
+    console.warn('yt-dlp update failed (keeping the installed version):', String(e.message).split('\n')[0]);
+  }
+}
+
 function isTranscriptionConfigured() {
   return Boolean(process.env.GROQ_API_KEY) && process.env.GROQ_API_KEY !== 'your_groq_api_key';
 }
@@ -253,29 +267,39 @@ async function downloadAudio({ trackName, artistName, durationSeconds }) {
 
   // Downloads one chosen video; returns the file path or null
   const downloadCandidate = async (candidate) => {
-    const remainingMs = deadline - Date.now();
-    if (remainingMs < 5000) return null;
-    const attemptTimeoutMs = Math.min(DOWNLOAD_ATTEMPT_TIMEOUT_MS, remainingMs);
     console.log(`Downloading "${candidate.title}" (${candidate.channel}, ${candidate.duration}s)`);
-    try {
-      const { stdout, stderr } = await execFilePromise(ytdlpPath, [
-        '-f', 'ba[ext=m4a]/ba/best',
-        '--max-filesize', '24M',
-        '--no-playlist',
-        '--remote-components', 'ejs:github',
-        ...extraArgs,
-        '-o', outputTemplate,
-        candidate.url
-      ], { timeout: attemptTimeoutMs });
-      if (stderr) console.log('yt-dlp stderr:', stderr);
 
-      const file = fs.readdirSync(tmpDir).find((f) => f.startsWith(`audio_${timestamp}.`) && !isPartialDownload(f));
-      if (file) return path.join(tmpDir, file);
-      attemptErrors.push(`${candidate.url}: no audio produced (${lastLine(`${stdout}\n${stderr}`)})`);
-    } catch (err) {
-      console.error(`yt-dlp failed for ${candidate.url}:`, err.message || err);
-      attemptErrors.push(`${candidate.url}: ${err.killed ? `timed out after ${Math.round(attemptTimeoutMs / 1000)}s` : lastLine(err.stderr || err.message)}`);
-      removeAttemptFiles(tmpDir, timestamp); // A killed attempt leaves partial files behind
+    // YouTube sometimes serves no audio format to the default client (expired cookies, missing proof-of-origin
+    // token: "Requested format is not available" / 403). The android_vr client needs neither, so it is the fallback.
+    const isYoutube = /youtube.com|youtu.be/.test(candidate.url);
+    const strategies = [{ name: 'default', args: extraArgs }];
+    if (isYoutube) strategies.push({ name: 'android_vr', args: ['--extractor-args', 'youtube:player_client=android_vr'] });
+
+    for (const strategy of strategies) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs < 5000) return null;
+      const attemptTimeoutMs = Math.min(DOWNLOAD_ATTEMPT_TIMEOUT_MS, remainingMs);
+      try {
+        const { stdout, stderr } = await execFilePromise(ytdlpPath, [
+          '-f', 'ba[ext=m4a]/ba/b',
+          '--max-filesize', '24M',
+          '--no-playlist',
+          '--remote-components', 'ejs:github',
+          ...strategy.args,
+          '-o', outputTemplate,
+          candidate.url
+        ], { timeout: attemptTimeoutMs });
+        if (stderr) console.log('yt-dlp stderr:', stderr);
+
+        const file = fs.readdirSync(tmpDir).find((f) => f.startsWith(`audio_${timestamp}.`) && !isPartialDownload(f));
+        if (file) return path.join(tmpDir, file);
+        attemptErrors.push(`${candidate.url} [${strategy.name}]: no audio produced (${lastLine(`${stdout}
+${stderr}`)})`);
+      } catch (err) {
+        console.error(`yt-dlp failed for ${candidate.url} [${strategy.name}]:`, err.message || err);
+        attemptErrors.push(`${candidate.url} [${strategy.name}]: ${err.killed ? `timed out after ${Math.round(attemptTimeoutMs / 1000)}s` : lastLine(err.stderr || err.message)}`);
+        removeAttemptFiles(tmpDir, timestamp); // A killed attempt leaves partial files behind
+      }
     }
     return null;
   };
@@ -410,6 +434,7 @@ module.exports = {
   getTranscribedLyrics,
   downloadAudio,
   detectLanguage,
+  updateYtDlp,
   transcribeAudioFile,
   verboseJsonToLrc,
   isTranscriptionConfigured

@@ -5,7 +5,7 @@ const SpotifyWebApi = require('spotify-web-api-node');
 const axios = require('axios');
 const Genius = require('genius-lyrics');
 const crypto = require('crypto');
-const { downloadAudio, detectLanguage, transcribeAudioFile, isTranscriptionConfigured } = require('./transcriber');
+const { downloadAudio, detectLanguage, updateYtDlp, transcribeAudioFile, isTranscriptionConfigured } = require('./transcriber');
 const cache = require('./cache');
 const { findLrclibLyrics } = require('./lrclib');
 
@@ -426,4 +426,5 @@ app.get('/api/lyrics', async (req, res) => {
 const PORT = process.env.PORT || 3001;
 app.listen(PORT, () => {
   console.log(`Server listening on port ${PORT}`);
+  updateYtDlp(); // Background, never blocks requests
 });
